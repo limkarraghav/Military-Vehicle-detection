@@ -1,0 +1,66 @@
+import os
+import cv2
+import numpy as np
+from flask import Flask, request, jsonify, render_template
+
+app = Flask(__name__)
+
+# Load pre-trained model (self-contained, no external calls)
+def load_model():
+    net = cv2.dnn.readNet("yolov3.weights", "yolov3.cfg")
+    layer_names = net.getLayerNames()
+    output_layers = [layer_names[i - 1] for i in net.getUnconnectedOutLayers()]
+    return net, output_layers
+
+# Load classes (military-specific)
+classes = ["tank", "military truck", "soldier", "rifle", "drone"]
+COLORS = np.random.uniform(0, 255, size=(len(classes), 3))
+
+net, output_layers = load_model()
+
+def detect_objects(image):
+    height, width, channels = image.shape
+    blob = cv2.dnn.blobFromImage(image, 0.00392, (416, 416), swapRB=True, crop=False)
+    net.setInput(blob)
+    outputs = net.forward(output_layers)
+    
+    class_ids = []
+    confidences = []
+    boxes = []
+    
+    for output in outputs:
+        for detection in output:
+            scores = detection[5:]
+            class_id = np.argmax(scores)
+            confidence = scores[class_id]
+            if confidence > 0.5:
+                center_x, center_y, w, h = detection[:4] * np.array([width, height, width, height])
+                x, y = int(center_x - w / 2), int(center_y - h / 2)
+                boxes.append([x, y, int(w), int(h)])
+                confidences.append(float(confidence))
+                class_ids.append(class_id)
+    
+    indexes = cv2.dnn.NMSBoxes(boxes, confidences, 0.5, 0.4)
+    result = []
+    for i in range(len(boxes)):
+        if i in indexes:
+            x, y, w, h = boxes[i]
+            label = classes[class_ids[i]]
+            result.append({"label": label, "confidence": confidences[i], "box": [x, y, w, h]})
+    return result
+
+@app.route('/')
+def home():
+    return render_template('index.html')
+
+@app.route('/detect', methods=['POST'])
+def detect():
+    if 'file' not in request.files:
+        return jsonify({'error': 'No file uploaded'})
+    file = request.files['file']
+    image = cv2.imdecode(np.frombuffer(file.read(), np.uint8), cv2.IMREAD_COLOR)
+    detections = detect_objects(image)
+    return jsonify({'detections': detections})
+
+if __name__ == '__main__':
+    app.run(debug=True)
